@@ -43,3 +43,12 @@ next-env.d.ts
 # firebase
 firebase-debug.log
 firestore-debug.log
+
+# built by next build
+/public/sw.js
+/public/sw.js.map
+/public/swe-worker-*.js
+
+# test output
+/test-results/
+/playwright-report/

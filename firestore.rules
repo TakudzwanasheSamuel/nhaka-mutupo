@@ -67,7 +67,15 @@ service cloud.firestore {
     // Site-wide settings, read by the game. Only admins change them.
     match /settings/{id} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if isAdmin() && id != 'content';
+    }
+
+    // Goes up by one with every content change, so the game knows when to download again.
+    match /settings/content {
+      allow create: if isReviewer() && request.resource.data.keys().hasOnly(['version'])
+        && request.resource.data.version == 1;
+      allow update: if isReviewer() && request.resource.data.keys().hasOnly(['version'])
+        && request.resource.data.version == resource.data.version + 1;
     }
 
     // Sources are public so the game can credit them.

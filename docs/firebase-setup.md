@@ -23,7 +23,7 @@ Authentication, Sign-in method: enable Email/Password, and Google if wanted. Und
 
 ## 3. Create the database and publish the rules
 
-Firestore Database, Create database, production mode, in a location close to Zimbabwe. Then open the Rules tab, replace everything with the contents of `firestore.rules` from this project and click Publish.
+Firestore Database, Create database, production mode, in a location close to Zimbabwe. Then open the Rules tab, replace everything with the contents of `firestore.rules` from this project and click Publish. Do this again whenever `firestore.rules` changes, before the new site goes live.
 
 ## 4. Choose the first admin
 
@@ -49,4 +49,5 @@ Reviewers create their own accounts at `/admin`. They appear under People, where
 | `sources` | Sources | Anyone | Reviewers |
 | `audio` | Pronunciation recordings | Anyone | Reviewers |
 | `history` | Record of every change | Reviewers | Reviewers add; nobody edits |
-| `settings` | `public.showPending`: whether entries waiting for review are playable | Anyone | Admins |
+| `settings/public` | `showPending`: whether entries waiting for review are playable | Anyone | Admins |
+| `settings/content` | `version`: goes up by one with every content save, so the game knows when to download | Anyone | Reviewers, one step at a time |
