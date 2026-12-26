@@ -27,6 +27,8 @@ export interface Picture {
   imageData?: string | null;
   imageAlt: string;
   status: Status;
+  /** No longer in the published content. Kept only so a game in progress can finish. */
+  retired?: boolean;
 }
 
 export interface OtherName {
@@ -60,6 +62,8 @@ export interface TotemEntry {
   audio: boolean | null;
   updatedAt?: number;
   updatedBy?: string;
+  /** No longer in the published content. Kept only so a game in progress can finish. */
+  retired?: boolean;
 }
 
 export interface Source {
@@ -78,6 +82,13 @@ export interface Content {
   sources: Record<string, Source>;
 }
 
+/** Documents as downloaded from the database. */
+export interface LiveContent {
+  pictures: Picture[];
+  entries: TotemEntry[];
+  sources: Source[];
+}
+
 export const BUNDLED: Content = {
   pictures: Object.fromEntries((picturesFile.pictures as Picture[]).map(p => [p.id, p])),
   entries: totemsFile.totems as TotemEntry[],
@@ -85,7 +96,7 @@ export const BUNDLED: Content = {
 };
 
 /** Merge live documents over the built-in copy, matched by ID. */
-export function mergeContent(base: Content, live: Partial<{ pictures: Picture[]; entries: TotemEntry[]; sources: Source[] }>): Content {
+export function mergeContent(base: Content, live: Partial<LiveContent>): Content {
   const pictures = { ...base.pictures };
   live.pictures?.forEach(p => (pictures[p.id] = { ...pictures[p.id], ...p }));
   const sources = { ...base.sources };
@@ -93,6 +104,27 @@ export function mergeContent(base: Content, live: Partial<{ pictures: Picture[];
   const byId = new Map(base.entries.map(e => [e.id, e]));
   live.entries?.forEach(e => byId.set(e.id, { ...byId.get(e.id), ...e } as TotemEntry));
   return { pictures, sources, entries: Array.from(byId.values()) };
+}
+
+/**
+ * The game's content once a complete download is available. The download is the
+ * truth: anything it leaves out (deleted, or marked unresolved) is retired.
+ * Retired items stay in `content` so a game or quiz already using one does not
+ * break, but they are never offered again. Pass what is on screen as `shown`.
+ */
+export function publishedContent(live: LiveContent, shown: Content = BUNDLED): Content {
+  const merged = mergeContent(BUNDLED, live);
+  const liveEntries = new Set(live.entries.map(e => e.id));
+  const livePictures = new Set(live.pictures.map(p => p.id));
+
+  const mergedIds = new Set(merged.entries.map(e => e.id));
+  const entries = [...merged.entries, ...shown.entries.filter(e => !mergedIds.has(e.id))].map(e =>
+    ({ ...e, retired: !liveEntries.has(e.id) }),
+  );
+  const pictures = Object.fromEntries(
+    Object.values({ ...shown.pictures, ...merged.pictures }).map(p => [p.id, { ...p, retired: !livePictures.has(p.id) }]),
+  );
+  return { entries, pictures, sources: { ...shown.sources, ...merged.sources } };
 }
 
 /* ── Pictures ───────────────────────────── */
@@ -114,9 +146,13 @@ export function pictureImage(p: Picture | undefined): string | null {
 
 export const pictureTint = (p: Picture | undefined) => tint(p?.hue ?? 40);
 
-/** The picture shown for an entry: the first accepted answer that has an image. */
+/**
+ * The picture shown for an entry: the first accepted answer that has an image.
+ * A retired picture is only used when there is nothing else.
+ */
 export function answerPicture(entry: TotemEntry, content: Content): Picture | undefined {
-  return entry.answerIds.map(id => content.pictures[id]).find(p => p && pictureImage(p));
+  const drawn = entry.answerIds.map(id => content.pictures[id]).filter(p => p && pictureImage(p));
+  return drawn.find(p => !p.retired) ?? drawn[0];
 }
 
 /* ── What the game may use ───────────────────────────── */
@@ -127,19 +163,20 @@ export function answerPicture(entry: TotemEntry, content: Content): Picture | un
  * Unresolved entries never enter scored play.
  */
 export function isPlayable(entry: TotemEntry, content: Content, preview: boolean): boolean {
+  if (entry.retired) return false;
   const ok = entry.status === 'verified' || (preview && entry.status === 'pending');
   if (!ok) return false;
   const pic = answerPicture(entry, content);
-  if (!pic) return false;
-  return pic.status === 'verified' || preview;
+  return !!pic && isPictureUsable(pic, preview);
 }
 
 export function isPictureUsable(p: Picture, preview: boolean) {
-  return !!pictureImage(p) && (p.status === 'verified' || (preview && p.status === 'pending'));
+  return !p.retired && !!pictureImage(p) && (p.status === 'verified' || (preview && p.status === 'pending'));
 }
 
 /** Entries shown in "Learn the totems". Unresolved ones only on a reviewer's preview device. */
 export function isLearnable(entry: TotemEntry, includePending: boolean, includeUnresolved = false) {
+  if (entry.retired) return false;
   if (entry.status === 'verified') return true;
   if (entry.status === 'pending') return includePending;
   return includeUnresolved;

@@ -8,8 +8,9 @@
 
 import type { FirebaseApp } from 'firebase/app';
 import type { Auth, User } from 'firebase/auth';
-import type { Firestore } from 'firebase/firestore';
-import { BUNDLED, Picture, Source, TotemEntry } from '@/lib/content';
+import type { Firestore, WriteBatch } from 'firebase/firestore';
+import { BUNDLED, LiveContent, Picture, Source, TotemEntry } from '@/lib/content';
+import type { PublicState } from '@/lib/content-sync';
 import { BOOTSTRAP_ADMINS, firebaseConfig, isFirebaseConfigured } from './config';
 
 export type Role = 'pending' | 'reviewer' | 'admin';
@@ -116,15 +117,39 @@ export async function setPublicSettings(settings: PublicSettings, me: Profile) {
   );
 }
 
-/** What children see: verified content, plus entries waiting for review while that is switched on. */
-export async function fetchPublished(includePending = false): Promise<{ entries: TotemEntry[]; pictures: Picture[]; sources: Source[] }> {
+/**
+ * The two small documents the game checks on every open, straight from the
+ * server. Null when the database has not been set up (setup creates the settings).
+ */
+export async function getPublicState(): Promise<PublicState | null> {
   const { db } = await fb();
-  const { collection, getDocs, query, where } = await fs();
+  const { doc, getDocFromServer } = await fs();
+  const [settings, version] = await Promise.all([
+    getDocFromServer(doc(db, 'settings', 'public')),
+    getDocFromServer(doc(db, 'settings', 'content')),
+  ]);
+  if (!settings.exists()) return null;
+  return {
+    showPending: settings.data().showPending === true,
+    version: version.exists() ? (version.data().version as number) : 0,
+  };
+}
+
+/*
+ * Downloads below use getDocsFromServer on purpose. Offline, getDocs quietly
+ * returns whatever is cached, even nothing, which would look like every totem
+ * had been deleted.
+ */
+
+/** What children see: verified content, plus entries waiting for review while that is switched on. */
+export async function fetchPublished(includePending = false): Promise<LiveContent> {
+  const { db } = await fb();
+  const { collection, getDocsFromServer, query, where } = await fs();
   const statuses = includePending ? ['verified', 'pending'] : ['verified'];
   const [t, p, s] = await Promise.all([
-    getDocs(query(collection(db, 'totems'), where('status', 'in', statuses))),
-    getDocs(query(collection(db, 'pictures'), where('status', 'in', statuses))),
-    getDocs(collection(db, 'sources')),
+    getDocsFromServer(query(collection(db, 'totems'), where('status', 'in', statuses))),
+    getDocsFromServer(query(collection(db, 'pictures'), where('status', 'in', statuses))),
+    getDocsFromServer(collection(db, 'sources')),
   ]);
   return {
     entries: t.docs.map(d => d.data() as TotemEntry),
@@ -134,13 +159,13 @@ export async function fetchPublished(includePending = false): Promise<{ entries:
 }
 
 /** Everything, including entries waiting for review. Reviewers only. */
-export async function fetchAll(): Promise<{ entries: TotemEntry[]; pictures: Picture[]; sources: Source[] }> {
+export async function fetchAll(): Promise<LiveContent> {
   const { db } = await fb();
-  const { collection, getDocs } = await fs();
+  const { collection, getDocsFromServer } = await fs();
   const [t, p, s] = await Promise.all([
-    getDocs(collection(db, 'totems')),
-    getDocs(collection(db, 'pictures')),
-    getDocs(collection(db, 'sources')),
+    getDocsFromServer(collection(db, 'totems')),
+    getDocsFromServer(collection(db, 'pictures')),
+    getDocsFromServer(collection(db, 'sources')),
   ]);
   return {
     entries: t.docs.map(d => d.data() as TotemEntry),
@@ -246,46 +271,57 @@ export async function removeUser(target: Profile, me: Profile) {
 
 /* ── Writing content ───────────────────────────── */
 
-async function log(me: Profile, entityType: HistoryItem['entityType'], entityId: string, action: string, summary: string) {
+function historyItem(me: Profile, entityType: HistoryItem['entityType'], entityId: string, action: string, summary: string) {
+  return { entityType, entityId, action, summary, by: me.uid, byName: me.name, at: Date.now() };
+}
+
+async function log(...args: Parameters<typeof historyItem>) {
   const { db } = await fb();
   const { addDoc, collection } = await fs();
-  await addDoc(collection(db, 'history'), {
-    entityType,
-    entityId,
-    action,
-    summary,
-    by: me.uid,
-    byName: me.name,
-    at: Date.now(),
-  });
+  await addDoc(collection(db, 'history'), historyItem(...args));
+}
+
+/**
+ * Saves a content change, its history line and the new content version
+ * together, so a change can never be saved without the game hearing about it.
+ */
+async function commitContent(change: (batch: WriteBatch, db: Firestore) => void, ...entry: Parameters<typeof historyItem>) {
+  const { db } = await fb();
+  const { collection, doc, increment, writeBatch } = await fs();
+  const batch = writeBatch(db);
+  change(batch, db);
+  batch.set(doc(collection(db, 'history')), historyItem(...entry));
+  batch.set(doc(db, 'settings', 'content'), { version: increment(1) }, { merge: true });
+  await batch.commit();
 }
 
 export async function saveEntry(entry: TotemEntry, me: Profile, summary: string) {
-  const { db } = await fb();
-  const { doc, setDoc } = await fs();
-  await setDoc(doc(db, 'totems', entry.id), clean({ ...entry, updatedAt: Date.now(), updatedBy: me.name }));
-  await log(me, 'totem', entry.id, 'save', summary);
+  const { doc } = await fs();
+  await commitContent(
+    (batch, db) => void batch.set(doc(db, 'totems', entry.id), clean({ ...entry, updatedAt: Date.now(), updatedBy: me.name })),
+    me, 'totem', entry.id, 'save', summary,
+  );
 }
 
 export async function deleteEntry(id: string, me: Profile) {
-  const { db } = await fb();
-  const { doc, deleteDoc } = await fs();
-  await deleteDoc(doc(db, 'totems', id));
-  await log(me, 'totem', id, 'delete', `Deleted entry ${id}`);
+  const { doc } = await fs();
+  await commitContent((batch, db) => void batch.delete(doc(db, 'totems', id)), me, 'totem', id, 'delete', `Deleted entry ${id}`);
 }
 
 export async function savePicture(picture: Picture, me: Profile, summary: string) {
-  const { db } = await fb();
-  const { doc, setDoc } = await fs();
-  await setDoc(doc(db, 'pictures', picture.id), clean(picture));
-  await log(me, 'picture', picture.id, 'save', summary);
+  const { doc } = await fs();
+  await commitContent(
+    (batch, db) => void batch.set(doc(db, 'pictures', picture.id), clean(picture)),
+    me, 'picture', picture.id, 'save', summary,
+  );
 }
 
 export async function saveSource(source: Source, me: Profile) {
-  const { db } = await fb();
-  const { doc, setDoc } = await fs();
-  await setDoc(doc(db, 'sources', source.id), clean(source));
-  await log(me, 'source', source.id, 'save', `Saved source "${source.title}"`);
+  const { doc } = await fs();
+  await commitContent(
+    (batch, db) => void batch.set(doc(db, 'sources', source.id), clean(source)),
+    me, 'source', source.id, 'save', `Saved source "${source.title}"`,
+  );
 }
 
 /* ── Review notes ───────────────────────────── */
@@ -389,6 +425,7 @@ export async function importStarterData(me: Profile): Promise<{ added: number; s
   const settingsRef = doc(db, 'settings', 'public');
   const { getDoc, setDoc } = await fs();
   if (!(await getDoc(settingsRef)).exists()) await setDoc(settingsRef, { showPending: true });
-  await log(me, 'import', 'starter', 'import', `Imported starter data: ${added} added, ${skipped} already there`);
+  // Last, so the game never downloads a half-finished import and keeps it.
+  await commitContent(() => undefined, me, 'import', 'starter', 'import', `Imported starter data: ${added} added, ${skipped} already there`);
   return { added, skipped };
 }

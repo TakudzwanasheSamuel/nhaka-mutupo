@@ -51,7 +51,16 @@ All totem content lives in data, not in game code:
 - `src/content/pictures.json`: every animal or symbol picture with its English and ChiShona name, category, description for screen readers and its own verification status.
 - `src/content/sources.json`: every source used, with a note on how reliable it is.
 
-These files are the built-in copy, which also works offline. The live copy is in Firebase and is edited by reviewers on the admin side. The game shows the built-in copy first and then layers verified live content on top.
+These files are the built-in copy, which also works offline. The live copy is in Firebase and is edited by reviewers on the admin side. The game shows the built-in copy first, then the published content from the database.
+
+Once a device has downloaded the published content, that download is the truth: a totem or picture that reviewers delete or mark unresolved is no longer played, including offline. This also means a totem added to the JSON files is not playable on those devices until an admin clicks **Import starter data**.
+
+### Offline play and downloads
+
+- After one visit, the game opens and plays without internet (`src/app/sw.ts`). The admin side still needs internet.
+- The last download is kept on the device (`src/lib/snapshot-store.ts`).
+- On each open the game reads two small documents, `settings/public` and `settings/content`. It downloads everything again only when one has changed, or after seven days (`src/lib/content-sync.ts`). Every content save on the admin side raises the number in `settings/content`.
+- Edits made directly in the Firebase console do not raise that number, so devices pick them up within seven days. The same currently applies to pronunciation recordings.
 
 While review is under way, the admin setting "Live game: play entries waiting for review" lets children play entries that are verified or waiting for review, with a small "still being checked" note on entries not yet verified. When it is switched off, only entries marked verified, whose picture is also verified, are used in scored play. Unresolved entries (for example Dziva, whose animal differs between clans) never enter scored play. Wrong answers are always pictures in the same category that are not accepted for that question, not marked as related, and not accepted for another totem that shares an answer (so a Soko or Mukanya question never shows the monkey and baboon together).
 
@@ -105,6 +114,8 @@ src/
 │   └── AudioContext.tsx     Music and sound effects with a mute switch
 └── lib/
     ├── content.ts           Content types and the rules for scored play
+    ├── content-sync.ts      When to download live content
+    ├── snapshot-store.ts    The last download, kept on the device
     ├── firebase/            Settings and every call to Firebase
     ├── i18n.ts              All text, English and ChiShona
     └── storage.ts           Safe local storage
@@ -128,6 +139,9 @@ Opens at http://localhost:9002.
 npm run build && npm start   # production build
 npm run typecheck            # TypeScript check
 npm run check:content        # check the content data
+npm test                     # unit tests
+npm run test:rules           # security rules, on a local emulator (needs Java)
+npm run test:e2e             # offline test on the production build (first: npx playwright install chromium)
 ```
 
 ## Optional AI praise poems

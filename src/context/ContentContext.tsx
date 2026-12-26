@@ -1,9 +1,11 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { BUNDLED, Content, mergeContent } from '@/lib/content';
-import { fetchAll, fetchPublished, getPublicSettings, repoConfigured } from '@/lib/firebase/repo';
+import { BUNDLED, Content, LiveContent, publishedContent } from '@/lib/content';
+import { Snapshot, syncContent } from '@/lib/content-sync';
+import { fetchAll, fetchPublished, getPublicState, repoConfigured } from '@/lib/firebase/repo';
 import { DEFAULT_SHOW_PENDING } from '@/lib/firebase/config';
+import { loadSnapshot, saveSnapshot } from '@/lib/snapshot-store';
 import { readJSON } from '@/lib/storage';
 
 export const PREVIEW_KEY = 'nhaka_preview_unverified';
@@ -21,8 +23,9 @@ interface ContentValue {
 const Ctx = createContext<ContentValue | null>(null);
 
 /**
- * Starts with the built-in copy (so the game works offline straight away),
- * then layers the live, reviewed content from Firestore on top.
+ * Starts with the built-in copy, so the game works on a first open without
+ * internet. Then uses the last download kept on the device, and finally the
+ * live content if reviewers have changed anything since.
  */
 export function ContentProvider({ children }: { children: React.ReactNode }) {
   const [content, setContent] = useState<Content>(BUNDLED);
@@ -35,18 +38,31 @@ export function ContentProvider({ children }: { children: React.ReactNode }) {
     setPreview(wantsPreview);
     if (!repoConfigured()) return;
     let cancelled = false;
+    const show = (live: LiveContent) => {
+      if (!cancelled) setContent(shown => publishedContent(live, shown));
+    };
+    const showSnapshot = (snapshot: Snapshot) => {
+      show(snapshot.live);
+      if (!cancelled) setShowPending(snapshot.showPending);
+    };
     (async () => {
       try {
-        const settings = await getPublicSettings().catch(() => null);
-        const pending = settings?.showPending ?? DEFAULT_SHOW_PENDING;
-        if (!cancelled) setShowPending(pending);
-        // Reviewers previewing on this device see their latest edits; everyone else sees published content.
-        const data = wantsPreview
-          ? await fetchAll().catch(() => fetchPublished(pending))
-          : await fetchPublished(pending).catch(() => fetchPublished(false));
-        if (!cancelled) setContent(mergeContent(BUNDLED, data));
+        const saved = await loadSnapshot();
+        if (saved) showSnapshot(saved);
+        // Reviewers previewing on this device always see their latest edits.
+        if (wantsPreview) {
+          const all = await fetchAll().catch(() => null);
+          if (all?.sources.length) return show(all);
+        }
+        const fresh = await syncContent(saved, {
+          getState: getPublicState,
+          download: fetchPublished,
+          save: saveSnapshot,
+          now: Date.now,
+        });
+        if (fresh) showSnapshot(fresh);
       } catch {
-        /* offline or not set up: keep the built-in copy */
+        /* offline or not set up: keep what is on the device */
       } finally {
         if (!cancelled) setLive(true);
       }
